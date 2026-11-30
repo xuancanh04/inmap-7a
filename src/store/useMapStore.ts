@@ -53,6 +53,7 @@ export interface MapStoreState {
 
   setCurrentFloor: (floor: number) => void;
   addFloor: (floor: Floor) => void;
+  removeFloor: (floorId: number) => void;
   toggleBuilding3DMode: () => void;
   setRooms: (rooms: Room[]) => void;
   addRoom: (room: Room) => void;
@@ -143,6 +144,31 @@ export const useMapStore = create<MapStoreState>((set, get) => ({
         // ignore
       }
       return { floors: nextFloors, currentFloor: floor.id };
+    }),
+  removeFloor: (floorId) =>
+    set((state) => {
+      if (state.floors.length <= 1) {
+        return state; // Không xóa nếu chỉ còn duy nhất 1 tầng
+      }
+      const nextFloors = state.floors.filter((f) => f.id !== floorId);
+      const nextRooms = state.rooms.filter((r) => r.floor !== floorId);
+      const nextBeacons = state.beacons.filter((b) => b.floor !== floorId);
+      const nextFloorId = state.currentFloor === floorId ? nextFloors[0].id : state.currentFloor;
+
+      try {
+        localStorage.setItem('inmap7a_custom_floors', JSON.stringify(nextFloors));
+        localStorage.setItem('inmap7a_custom_rooms', JSON.stringify(nextRooms));
+        localStorage.setItem('inmap7a_custom_beacons', JSON.stringify(nextBeacons));
+      } catch {
+        // ignore
+      }
+
+      return {
+        floors: nextFloors,
+        rooms: nextRooms,
+        beacons: nextBeacons,
+        currentFloor: nextFloorId,
+      };
     }),
   toggleBuilding3DMode: () => set((state) => ({ building3DMode: !state.building3DMode })),
 

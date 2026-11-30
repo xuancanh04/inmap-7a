@@ -62,3 +62,63 @@ export function calculatePolygonArea(vertices: PolygonVertex[]): number {
   }
   return Math.round(Math.abs(area / 2) * 10) / 10;
 }
+
+// Kiểm tra điểm (x, z) có nằm bên trong đa giác phòng không (Ray casting algorithm)
+export function isPointInPolygon(point: Point2D, polygon: PolygonVertex[]): boolean {
+  if (!polygon || polygon.length < 3) return false;
+  let inside = false;
+  const n = polygon.length;
+
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = polygon[i].x;
+    const zi = polygon[i].z;
+    const xj = polygon[j].x;
+    const zj = polygon[j].z;
+
+    const intersect =
+      zi > point.z !== zj > point.z &&
+      point.x < ((xj - xi) * (point.z - zi)) / (zj - zi) + xi;
+
+    if (intersect) inside = !inside;
+  }
+
+  return inside;
+}
+
+// Nhận diện phòng hoặc khu vực người dùng đang đứng hoặc đang ở gần
+export function identifyUserLocation(
+  point: Point2D | null,
+  currentFloor: number,
+  rooms: { id: string; name: string; floor: number; polygon: PolygonVertex[]; center: Point2D }[]
+): { roomName: string; isInside: boolean; distance: number } | null {
+  if (!point) return null;
+
+  const floorRooms = rooms.filter((r) => r.floor === currentFloor);
+  if (floorRooms.length === 0) return null;
+
+  // 1. Kiểm tra xem người dùng có đang đứng bên trong phòng nào không
+  for (const r of floorRooms) {
+    if (isPointInPolygon(point, r.polygon)) {
+      return { roomName: r.name, isInside: true, distance: 0 };
+    }
+  }
+
+  // 2. Nếu đang ở ngoài hành lang, tìm phòng hoặc khu vực có tâm gần nhất
+  let nearestRoom = floorRooms[0];
+  let minDistance = Infinity;
+
+  for (const r of floorRooms) {
+    const d = Math.hypot(r.center.x - point.x, r.center.z - point.z);
+    if (d < minDistance) {
+      minDistance = d;
+      nearestRoom = r;
+    }
+  }
+
+  const roundedDist = Math.round(minDistance * 10) / 10;
+  return {
+    roomName: nearestRoom.name,
+    isInside: false,
+    distance: roundedDist,
+  };
+}

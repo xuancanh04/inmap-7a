@@ -10,6 +10,7 @@ export function MapControlBar() {
   const selectedRoomId = useMapStore((s) => s.selectedRoomId);
   const currentFloor = useMapStore((s) => s.currentFloor);
   const setCurrentFloor = useMapStore((s) => s.setCurrentFloor);
+  const floors = useMapStore((s) => s.floors);
 
   const [isMobile, setIsMobile] = useState(
     typeof window !== 'undefined' ? window.innerWidth <= 768 : false
@@ -21,12 +22,14 @@ export function MapControlBar() {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  // Các tầng hiển thị nhỏ gọn: L2, L1, G
-  const availableFloors = [
-    { id: 2, label: 'L2', title: 'Lầu 2' },
-    { id: 1, label: 'L1', title: 'Lầu 1' },
-    { id: 0, label: 'G', title: 'Tầng trệt' },
-  ];
+  // Các tầng hiển thị động lấy trực tiếp từ store, sắp xếp giảm dần (tầng cao ở trên, Tầng trệt ở dưới)
+  const availableFloors = [...floors]
+    .sort((a, b) => b.id - a.id)
+    .map((f) => ({
+      id: f.id,
+      label: f.id === 0 ? 'G' : `L${f.id}`,
+      title: f.name || (f.id === 0 ? 'Tầng trệt' : `Lầu ${f.id}`),
+    }));
 
   return (
     <>
@@ -206,12 +209,12 @@ const styles: Record<string, React.CSSProperties> = {
   },
   floorBtn: {
     width: 44,
-    height: 36,
+    height: 42,
     border: 'none',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
-    fontSize: 12,
+    fontSize: 13,
     cursor: 'pointer',
     transition: 'all 0.15s ease',
   },

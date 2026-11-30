@@ -17,6 +17,7 @@ import {
   SAMPLE_BEACONS,
 } from './data/sampleData';
 import type { BeaconDevice } from './types';
+import { identifyUserLocation } from './utils/geometry';
 
 function App() {
   const setRooms = useMapStore((s) => s.setRooms);
@@ -101,6 +102,16 @@ function App() {
               if (typeof matched.floor === 'number') {
                 useMapStore.getState().setCurrentFloor(matched.floor);
               }
+
+              // Nhận diện tên phòng hoặc khu vực người dùng đang đứng
+              const state = useMapStore.getState();
+              const loc = identifyUserLocation(matched.position, matched.floor, state.rooms);
+              if (loc) {
+                const phrase = loc.isInside
+                  ? `Đã định vị: Bạn đang ở trong ${loc.roomName}`
+                  : `Đã định vị: Bạn đang ở gần ${loc.roomName}`;
+                voiceService.speak(phrase);
+              }
             }
           }
         }
@@ -123,7 +134,35 @@ function App() {
   const [isAdminPath, setIsAdminPath] = useState(
     () => window.location.pathname.startsWith('/admin') || window.location.hash.startsWith('#admin')
   );
-  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState(false);
+  // Khôi phục trạng thái đã đăng nhập Admin từ localStorage để không phải nhập lại nhiều lần
+  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('inmap7a_admin_auth') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const handleAdminLoginSuccess = () => {
+    setIsAdminAuthenticated(true);
+    try {
+      localStorage.setItem('inmap7a_admin_auth', 'true');
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleAdminLogout = () => {
+    setIsAdminAuthenticated(false);
+    try {
+      localStorage.removeItem('inmap7a_admin_auth');
+    } catch {
+      // ignore
+    }
+    window.location.hash = '';
+    window.history.pushState(null, '', '/');
+    setIsAdminPath(false);
+  };
 
   useEffect(() => {
     const handleLocationChange = () => {
@@ -143,7 +182,7 @@ function App() {
     if (!isAdminAuthenticated) {
       return (
         <AdminLogin
-          onSuccess={() => setIsAdminAuthenticated(true)}
+          onSuccess={handleAdminLoginSuccess}
           onCancel={() => {
             window.location.hash = '';
             window.history.pushState(null, '', '/');
@@ -152,7 +191,7 @@ function App() {
         />
       );
     }
-    return <AdminDashboard />;
+    return <AdminDashboard onLogout={handleAdminLogout} />;
   }
 
   return (
@@ -297,27 +336,24 @@ function FloatingNavActions() {
       return;
     }
 
-    let instruction = '';
-    if (navInfo.actionType === 'arrive') {
-      instruction = `Bạn đã đến trước cửa ${navInfo.destName}!`;
-    } else if (navInfo.meters <= 4) {
-      instruction = `Sắp tới ${navInfo.destName}`;
-    } else if (navInfo.actionType === 'right' || navInfo.actionType === 'left') {
-      instruction = navInfo.actionText;
-    } else {
-      // Chỉ thông báo một lần khi bắt đầu hành trình hoặc khi vào đoạn đường mới
-      instruction = `Đi thẳng dọc hành lang khoảng ${navInfo.meters} mét`;
-    }
+    const currentInstruction =
+      navInfo.actionType === 'arrive'
+        ? `Bạn đã đến trước cửa ${navInfo.destName}!`
+        : navInfo.meters <= 4
+        ? `Sắp tới ${navInfo.destName}`
+        : navInfo.actionType === 'right' || navInfo.actionType === 'left'
+        ? navInfo.actionText
+        : `Đi thẳng dọc hành lang khoảng ${navInfo.meters} mét`;
 
     // Chỉ đọc khi câu lệnh chỉ dẫn thực sự thay đổi và là các khúc ngoặt quan trọng (rẽ / đến nơi)
-    if (instruction && instruction !== lastInstructionRef.current) {
-      lastInstructionRef.current = instruction;
+    if (currentInstruction && currentInstruction !== lastInstructionRef.current) {
+      lastInstructionRef.current = currentInstruction;
       // Tránh đọc đè lên câu tóm tắt ban đầu lúc mới bấm Bắt đầu/Đi thử
       if (navInfo.actionType === 'arrive' || navInfo.actionType === 'left' || navInfo.actionType === 'right' || navInfo.meters <= 4) {
-        voiceService.speak(instruction);
+        voiceService.speak(currentInstruction);
       }
     }
-  }, [isNavigatingActive, navInfo?.actionType, navInfo?.actionText, navInfo?.destName]);
+  }, [isNavigatingActive, navInfo]);
 
   if (!navInfo) return null;
 
