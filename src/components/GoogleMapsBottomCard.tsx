@@ -1,6 +1,7 @@
 import { voiceService } from '../utils/voiceGuidanceService';
 import { useMemo } from 'react';
 import { useMapStore } from '../store/useMapStore';
+import { summarizeRouteInstructions } from '../utils/pathfinding';
 
 export function GoogleMapsBottomCard() {
   const selectedRoomId = useMapStore((s) => s.selectedRoomId);
@@ -70,7 +71,7 @@ export function GoogleMapsBottomCard() {
         }}
       >
         {/* Nẹp kéo drag bar nhỏ chuẩn mobile */}
-        <div style={{ width: 42, height: 4, background: 'rgba(0, 0, 0, 0.15)', borderRadius: 2, margin: '0 auto 4px' }} />
+        <div style={{ width: 44, height: 5, background: 'rgba(0, 0, 0, 0.18)', borderRadius: 3, margin: '0 auto 6px' }} />
 
         {/* Khối Header: Icon + Tên phòng + Ước tính khoảng cách/thời gian + Nút Đóng */}
         <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
@@ -213,10 +214,12 @@ export function GoogleMapsBottomCard() {
               setIsNavigatingActive(true);
               navigateToRoom(room.id);
               triggerRecenterUser();
-              voiceService.speak(`Bắt đầu đi thử đến ${room.name}.`);
               setTimeout(() => {
+                const state = useMapStore.getState();
+                const speech = summarizeRouteInstructions(state.navigation.path, state.navNodes, room.name);
+                voiceService.speak(speech || `Bắt đầu đi thử đến ${room.name}.`, true);
                 startSimulationWalk();
-              }, 300);
+              }, 400);
             }}
             style={{
               flex: 1,
@@ -249,7 +252,11 @@ export function GoogleMapsBottomCard() {
               setIsNavigatingActive(true);
               navigateToRoom(room.id);
               triggerRecenterUser();
-              voiceService.speak(`Bắt đầu dẫn đường đến ${room.name}. Đi thẳng.`);
+              setTimeout(() => {
+                const state = useMapStore.getState();
+                const speech = summarizeRouteInstructions(state.navigation.path, state.navNodes, room.name);
+                voiceService.speak(speech || `Bắt đầu dẫn đường đến ${room.name}.`, true);
+              }, 400);
             }}
             style={{
               flex: 1,

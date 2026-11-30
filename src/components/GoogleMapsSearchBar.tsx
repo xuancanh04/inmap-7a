@@ -2,6 +2,7 @@ import { voiceService } from '../utils/voiceGuidanceService';
 import { useState, useMemo, useRef, useEffect } from 'react';
 import { useMapStore } from '../store/useMapStore';
 import type { Room } from '../types';
+import { identifyUserLocation } from '../utils/geometry';
 
 export function GoogleMapsSearchBar() {
   const rooms = useMapStore((s) => s.rooms);
@@ -10,10 +11,22 @@ export function GoogleMapsSearchBar() {
   const path = useMapStore((s) => s.navigation.path);
   const clearNavigation = useMapStore((s) => s.clearNavigation);
   const isNavigatingActive = useMapStore((s) => s.isNavigatingActive);
+  const currentFloor = useMapStore((s) => s.currentFloor);
+  const userPosition = useMapStore((s) => s.userPosition);
 
-  // Chỉ lấy danh sách các phòng ở Lầu 1
-  const floor1Rooms = useMemo(() => rooms.filter((r) => r.floor === 1), [rooms]);
+  // Nhận diện phòng hoặc khu vực người dùng đang đứng
+  const currentLocation = useMemo(() => {
+    return identifyUserLocation(userPosition, currentFloor, rooms);
+  }, [userPosition, currentFloor, rooms]);
+
+  // Lấy danh sách các phòng theo tầng hiện đang chọn
+  const currentFloorRooms = useMemo(() => rooms.filter((r) => r.floor === currentFloor), [rooms, currentFloor]);
   const selectedRoom = useMemo(() => rooms.find((r) => r.id === selectedRoomId), [rooms, selectedRoomId]);
+
+  const floorLabel = useMemo(() => {
+    if (currentFloor === 0) return 'Tầng trệt';
+    return `Lầu ${currentFloor}`;
+  }, [currentFloor]);
 
   const [searchText, setSearchText] = useState('');
   const [isOpen, setIsOpen] = useState(false);
@@ -30,12 +43,12 @@ export function GoogleMapsSearchBar() {
   }, []);
 
   const suggestions = useMemo(() => {
-    if (!searchText.trim()) return floor1Rooms;
+    if (!searchText.trim()) return currentFloorRooms;
     const q = searchText.toLowerCase();
-    return floor1Rooms.filter(
+    return currentFloorRooms.filter(
       (r) => r.name.toLowerCase().includes(q) || r.description?.toLowerCase().includes(q)
     );
-  }, [floor1Rooms, searchText]);
+  }, [currentFloorRooms, searchText]);
 
   // Nếu đang trong chế độ dẫn đường trực tiếp (Bắt đầu) thì ẩn thanh tìm kiếm
   if (isNavigatingActive) return null;
@@ -47,7 +60,7 @@ export function GoogleMapsSearchBar() {
       <div
         style={{
           position: 'absolute',
-          top: 10,
+          top: 'max(12px, env(safe-area-inset-top, 12px))',
           left: '50%',
           transform: 'translateX(-50%)',
           zIndex: 99999,
@@ -184,7 +197,7 @@ export function GoogleMapsSearchBar() {
       ref={containerRef}
       style={{
         position: 'absolute',
-        top: 10,
+        top: 'max(12px, env(safe-area-inset-top, 12px))',
         left: '50%',
         transform: 'translateX(-50%)',
         zIndex: 99999,
@@ -258,8 +271,34 @@ export function GoogleMapsSearchBar() {
               }}
             />
           </div>
-          <div style={{ fontSize: 10, color: '#64748b', fontWeight: 500 }}>
-            {selectedRoom ? (selectedRoom.description || 'Đã chọn vị trí tới • Lầu 1') : 'Bệnh Viện Quân Y 7A (Lầu 1)'}
+          <div style={{ fontSize: 10, color: '#64748b', fontWeight: 500, display: 'flex', alignItems: 'center', gap: 4 }}>
+            {selectedRoom ? (
+              <span>{selectedRoom.description || `Đã chọn vị trí tới • ${floorLabel}`}</span>
+            ) : currentLocation ? (
+              <span style={{ 
+                color: '#0284c7', 
+                fontWeight: 600, 
+                display: 'inline-flex', 
+                alignItems: 'center', 
+                gap: 5,
+                background: 'rgba(2, 132, 199, 0.08)',
+                padding: '1px 7px',
+                borderRadius: 8,
+              }}>
+                <span style={{ 
+                  display: 'inline-block', 
+                  width: 6, 
+                  height: 6, 
+                  borderRadius: '50%', 
+                  background: '#0284c7',
+                  boxShadow: '0 0 6px #0284c7' 
+                }} />
+                {currentLocation.isInside ? 'Ở trong: ' : 'Gần: '}
+                <strong>{currentLocation.roomName}</strong>
+              </span>
+            ) : (
+              `Bệnh Viện Quân Y 7A (${floorLabel})`
+            )}
           </div>
         </div>
 

@@ -2,18 +2,13 @@ import React, { useState, useMemo } from 'react';
 import { MapCanvas } from './MapCanvas';
 import { RoomListManager } from './RoomListManager';
 import { useMapStore } from '../store/useMapStore';
-import {
-  startWebBleBeaconScanner,
-  activateBeaconViaUsbRunInRam,
-} from '../utils/beaconPositioning';
+import type { BeaconDevice } from '../types';
 
-export function AdminDashboard() {
+export function AdminDashboard({ onLogout }: { onLogout?: () => void }) {
   const beacons = useMapStore((s) => s.beacons);
   const setBeacons = useMapStore((s) => s.setBeacons);
   const activeBeaconMinor = useMapStore((s) => s.activeBeaconMinor);
   const simulateNearestBeacon = useMapStore((s) => s.simulateNearestBeacon);
-  const isBleScanning = useMapStore((s) => s.isBleScanning);
-  const setBleScanning = useMapStore((s) => s.setBleScanning);
   const currentFloor = useMapStore((s) => s.currentFloor);
   const setCurrentFloor = useMapStore((s) => s.setCurrentFloor);
   const floors = useMapStore((s) => s.floors);
@@ -22,12 +17,15 @@ export function AdminDashboard() {
   const updateRoom = useMapStore((s) => s.updateRoom);
   const removeRoom = useMapStore((s) => s.removeRoom);
   const addFloor = useMapStore((s) => s.addFloor);
+  const removeFloor = useMapStore((s) => s.removeFloor);
   const builderMode = useMapStore((s) => s.builderMode);
   const toggleBuilderMode = useMapStore((s) => s.toggleBuilderMode);
   const builderPoints = useMapStore((s) => s.builderPoints);
 
-  const [activeTab, setActiveTab] = useState<'rooms' | 'beacons' | 'scanner' | 'add'>('rooms');
+  const [activeTab, setActiveTab] = useState<'rooms' | 'beacons' | 'measure' | 'add'>('rooms');
+  const [measurePoints, setMeasurePoints] = useState<{ x: number; z: number }[]>([]);
   const [showAddFloorModal, setShowAddFloorModal] = useState(false);
+  const [floorToDelete, setFloorToDelete] = useState<{ id: number; name: string } | null>(null);
   const [newFloorNumber, setNewFloorNumber] = useState<number>(2);
   const [newFloorName, setNewFloorName] = useState('');
   const [newFloorImage, setNewFloorImage] = useState<string>('');
@@ -38,8 +36,12 @@ export function AdminDashboard() {
   const [editingNoWall, setEditingNoWall] = useState<boolean>(false);
   const [editingWallColor, setEditingWallColor] = useState<string>('#38bdf8');
   const [roomSearchFilter, setRoomSearchFilter] = useState('');
-  const [bleStatusText, setBleStatusText] = useState<string>('');
   const [searchFilter, setSearchFilter] = useState('');
+
+  const [isPickingBeaconPoint, setIsPickingBeaconPoint] = useState(false);
+  const clickedCoords = useMapStore((s) => s.clickedCoords);
+  const adminMode = useMapStore((s) => s.adminMode);
+  const toggleAdminMode = useMapStore((s) => s.toggleAdminMode);
 
   const [newBeaconName, setNewBeaconName] = useState('');
   const [newBeaconMinor, setNewBeaconMinor] = useState<number | string>(
@@ -55,8 +57,6 @@ export function AdminDashboard() {
   const [editX, setEditX] = useState<number | string>(20);
   const [editZ, setEditZ] = useState<number | string>(20);
 
-  const [selectedUsbMinor, setSelectedUsbMinor] = useState<number>(1);
-
   const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' ? window.innerWidth <= 768 : false);
   const [mobileView, setMobileView] = useState<'sidebar' | 'map'>('sidebar');
 
@@ -66,11 +66,45 @@ export function AdminDashboard() {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  const [discoveredBeacons, setDiscoveredBeacons] = useState<
-    Map<number, { minor: number; rssi: number; lastSeen: number }>
-  >(new Map());
+  // Lắng nghe click sàn 3D khi đang ở Tab "Đo Đạc & Tọa Độ"
+  React.useEffect(() => {
+    if (activeTab === 'measure' && clickedCoords.length > 0) {
+      const last = clickedCoords[clickedCoords.length - 1];
+      // Dùng timeout nhỏ để tránh setState đồng bộ trong effect body
+      const timer = setTimeout(() => {
+        setMeasurePoints((prev) => {
+          if (prev.length > 0 && prev[prev.length - 1].x === last.x && prev[prev.length - 1].z === last.z) {
+            return prev;
+          }
+          return [...prev, last].slice(-10);
+        });
+      }, 0);
+      return () => clearTimeout(timer);
+    }
+  }, [clickedCoords, activeTab]);
 
-  const startEdit = (b: typeof beacons[0]) => {
+  // Khi đang ở chế độ chấm tọa độ để thêm Beacon mới
+  React.useEffect(() => {
+    if (isPickingBeaconPoint && clickedCoords.length > 0) {
+      const last = clickedCoords[clickedCoords.length - 1];
+      const timer = setTimeout(() => {
+        setNewBeaconX(last.x);
+        setNewBeaconZ(last.z);
+        setIsPickingBeaconPoint(false);
+        if (adminMode && activeTab !== 'measure') toggleAdminMode();
+      }, 0);
+      return () => clearTimeout(timer);
+    }
+  }, [clickedCoords, isPickingBeaconPoint, adminMode, activeTab, toggleAdminMode]);
+
+  // Tự động bật adminMode (để hứng sự kiện click sàn) khi chuyển sang tab đo đạc
+  React.useEffect(() => {
+    if (activeTab === 'measure') {
+      if (!adminMode) toggleAdminMode();
+    }
+  }, [activeTab, adminMode, toggleAdminMode]);
+
+  const startEdit = (b: BeaconDevice) => {
     setEditingId(b.id);
     setEditName(b.name);
     setEditMinor(b.minor);
@@ -110,7 +144,6 @@ export function AdminDashboard() {
     setBeacons([...beacons, newB]);
     setNewBeaconName('');
     setNewBeaconMinor(newB.minor + 1);
-    setBleStatusText(`✅ Đã thêm Beacon mới: ${newB.name} (Minor: ${newB.minor})`);
     setActiveTab('beacons');
   };
 
@@ -221,20 +254,62 @@ export function AdminDashboard() {
           </div>
         )}
 
-        <button
-          onClick={() => {
-            window.location.pathname = '/';
-          }}
-          style={{
-            ...styles.exitBtn,
-            padding: isMobile ? '6px 10px' : '8px 16px',
-            fontSize: isMobile ? 11 : 12,
-          }}
-          title="Thoát khỏi trang quản trị về chế độ xem người dùng"
-        >
-          <span>✕</span>
-          {!isMobile && <span>Thoát Admin</span>}
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          {/* Nút Xem Bản Đồ - Tone xanh biển công nghệ, rõ ràng, thanh lịch */}
+          <button
+            onClick={() => {
+              window.location.hash = '';
+              window.history.pushState(null, '', '/');
+              window.location.pathname = '/';
+            }}
+            style={{
+              padding: isMobile ? '7px 14px' : '8px 18px',
+              borderRadius: 10,
+              background: 'rgba(56, 189, 248, 0.12)',
+              border: '1px solid rgba(56, 189, 248, 0.35)',
+              color: '#38bdf8',
+              fontSize: isMobile ? 11.5 : 12.5,
+              fontWeight: 700,
+              cursor: 'pointer',
+              transition: 'all 0.2s ease',
+            }}
+            title="Về xem bản đồ người dùng (giữ phiên đăng nhập)"
+          >
+            Xem Bản Đồ
+          </button>
+
+          {/* Nút Đăng Xuất - Tone đỏ tinh tế, rõ ràng */}
+          <button
+            onClick={() => {
+              if (onLogout) {
+                onLogout();
+              } else {
+                try {
+                  localStorage.removeItem('inmap7a_admin_auth');
+                } catch {
+                  // Ignore storage error
+                }
+                window.location.hash = '';
+                window.history.pushState(null, '', '/');
+                window.location.pathname = '/';
+              }
+            }}
+            style={{
+              padding: isMobile ? '7px 14px' : '8px 18px',
+              borderRadius: 10,
+              background: 'rgba(239, 68, 68, 0.12)',
+              border: '1px solid rgba(239, 68, 68, 0.35)',
+              color: '#f87171',
+              fontSize: isMobile ? 11.5 : 12.5,
+              fontWeight: 700,
+              cursor: 'pointer',
+              transition: 'all 0.2s ease',
+            }}
+            title="Đăng xuất hoàn toàn và khóa quyền quản trị"
+          >
+            Đăng Xuất
+          </button>
+        </div>
       </header>
 
       <div style={{
@@ -246,21 +321,93 @@ export function AdminDashboard() {
           width: isMobile ? '100%' : 440,
           display: isMobile && mobileView !== 'sidebar' ? 'none' : 'flex',
         }}>
-          <div style={styles.floorTabs}>
-            {floors.map((f) => (
-              <button
-                key={f.id}
-                onClick={() => setCurrentFloor(f.id)}
-                style={{
-                  ...styles.floorBtn,
-                  ...(currentFloor === f.id ? styles.floorBtnActive : {}),
-                }}
-              >
-                {f.id === 0 ? 'Tầng Trệt' : `Tầng ${f.id}`}
-              </button>
-            ))}
+          {/* CSS cho hiệu ứng Hover hiển thị nút Xóa Tầng (Phương án 3) */}
+          <style>{`
+            .floor-tab-item .floor-delete-btn {
+              opacity: 0;
+              pointer-events: none;
+              transform: translateY(-50%) scale(0.8);
+              transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+            }
+            .floor-tab-item:hover .floor-delete-btn {
+              opacity: 1;
+              pointer-events: auto;
+              transform: translateY(-50%) scale(1);
+            }
+            .floor-tab-item:hover .floor-main-btn {
+              padding-right: 28px !important;
+            }
+          `}</style>
 
-            {/* Nút Thêm Tầng Mới */}
+          <div style={styles.floorTabs}>
+            {floors.map((f) => {
+              const isActive = currentFloor === f.id;
+              const roomsInFloor = rooms.filter((r) => r.floor === f.id).length;
+              const beaconsInFloor = beacons.filter((b) => b.floor === f.id).length;
+
+              return (
+                <div
+                  key={f.id}
+                  className="floor-tab-item"
+                  style={{
+                    position: 'relative',
+                    display: 'flex',
+                    alignItems: 'center',
+                    flex: 1,
+                  }}
+                >
+                  <button
+                    onClick={() => setCurrentFloor(f.id)}
+                    className="floor-main-btn"
+                    style={{
+                      ...styles.floorBtn,
+                      width: '100%',
+                      padding: '8px 12px',
+                      ...(isActive ? styles.floorBtnActive : {}),
+                      transition: 'padding-right 0.2s ease, background 0.15s ease',
+                    }}
+                  >
+                    {f.id === 0 ? 'Tầng Trệt' : `Tầng ${f.id}`}
+                  </button>
+
+                  {/* Nút xóa tầng: Ẩn mặc định, chỉ hiện khi rê chuột Hover vào tab tầng */}
+                  {floors.length > 1 && (
+                    <button
+                      className="floor-delete-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setFloorToDelete({ id: f.id, name: f.name || (f.id === 0 ? 'Tầng Trệt' : `Tầng ${f.id}`) });
+                      }}
+                      style={{
+                        position: 'absolute',
+                        right: 5,
+                        top: '50%',
+                        width: 18,
+                        height: 18,
+                        borderRadius: 9,
+                        background: 'rgba(239, 68, 68, 0.85)',
+                        border: '1px solid #ef4444',
+                        color: '#ffffff',
+                        fontSize: 10,
+                        fontWeight: 900,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        padding: 0,
+                        lineHeight: 1,
+                        boxShadow: '0 2px 6px rgba(239, 68, 68, 0.4)',
+                      }}
+                      title={`Xóa ${f.name || `Tầng ${f.id}`} (${roomsInFloor} phòng, ${beaconsInFloor} beacon)`}
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+
+            {/* Nút Thêm Tầng Mới (kích thước gọn gàng, cân đối) */}
             <button
               onClick={() => {
                 const maxFloorId = floors.length > 0 ? Math.max(...floors.map((f) => f.id)) : 1;
@@ -271,10 +418,14 @@ export function AdminDashboard() {
               }}
               style={{
                 ...styles.floorBtn,
-                background: 'rgba(56, 189, 248, 0.15)',
+                flex: 'none',
+                padding: '8px 12px',
+                background: 'rgba(56, 189, 248, 0.12)',
                 color: '#38bdf8',
-                border: '1px dashed #38bdf8',
+                border: '1px dashed rgba(56, 189, 248, 0.5)',
                 fontWeight: 700,
+                fontSize: 11.5,
+                whiteSpace: 'nowrap',
               }}
               title="Thêm tầng mới cho bệnh viện"
             >
@@ -302,6 +453,16 @@ export function AdminDashboard() {
               Beacons ({filteredBeacons.length})
             </button>
             <button
+              onClick={() => setActiveTab('measure')}
+              style={{
+                ...styles.subTabBtn,
+                ...(activeTab === 'measure' ? styles.subTabBtnActive : {}),
+              }}
+              title="Click xem tọa độ và đo khoảng cách giữa các điểm trên sàn 3D"
+            >
+              Tọa Độ & Đo Đạc
+            </button>
+            <button
               onClick={() => setActiveTab('add')}
               style={{
                 ...styles.subTabBtn,
@@ -309,15 +470,6 @@ export function AdminDashboard() {
               }}
             >
               Thêm Mới
-            </button>
-            <button
-              onClick={() => setActiveTab('scanner')}
-              style={{
-                ...styles.subTabBtn,
-                ...(activeTab === 'scanner' ? styles.subTabBtnActive : {}),
-              }}
-            >
-              Quét & USB
             </button>
           </div>
 
@@ -755,6 +907,21 @@ export function AdminDashboard() {
                           </span>
                           <span style={{ color: '#64748b' }}>•</span>
                           <span style={{ fontSize: 11, color: '#94a3b8' }}>Tầng {b.floor}</span>
+                          {userPosition && (
+                            <>
+                              <span style={{ color: '#64748b' }}>•</span>
+                              <span style={{
+                                fontSize: 11,
+                                fontWeight: 700,
+                                color: isActive ? '#34d399' : '#38bdf8',
+                                background: isActive ? 'rgba(52, 211, 153, 0.15)' : 'rgba(56, 189, 248, 0.12)',
+                                padding: '1px 6px',
+                                borderRadius: 6,
+                              }}>
+                                Cách: {(Math.hypot(b.position.x - userPosition.x, b.position.z - userPosition.z) * 1.25).toFixed(1)}m
+                              </span>
+                            </>
+                          )}
                         </div>
 
                         <div style={styles.beaconActions}>
@@ -781,6 +948,162 @@ export function AdminDashboard() {
                       </div>
                     );
                   })
+                )}
+              </div>
+            )}
+
+            {activeTab === 'measure' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div style={{
+                  padding: 14,
+                  borderRadius: 14,
+                  background: 'rgba(56, 189, 248, 0.08)',
+                  border: '1px solid rgba(56, 189, 248, 0.25)',
+                }}>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: '#38bdf8', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span>📐</span>
+                    <span>CÔNG CỤ ĐO TỌA ĐỘ & KHOẢNG CÁCH (X, Z)</span>
+                  </div>
+                  <div style={{ fontSize: 11, color: '#94a3b8', lineHeight: 1.5 }}>
+                    Click chuột vào bất kỳ vị trí nào trên bản đồ 3D để xem ngay <strong>tọa độ thực tế</strong>. Click 2 điểm liên tiếp để đo <strong>khoảng cách mét</strong>.
+                  </div>
+                </div>
+
+                {/* Kết quả đo đạc giữa 2 điểm gần nhất */}
+                {measurePoints.length >= 2 && (() => {
+                  const pA = measurePoints[measurePoints.length - 2];
+                  const pB = measurePoints[measurePoints.length - 1];
+                  const distModel = Math.hypot(pB.x - pA.x, pB.z - pA.z);
+                  const distRealMeters = (distModel * 1.25).toFixed(2);
+                  return (
+                    <div style={{
+                      padding: 12,
+                      borderRadius: 12,
+                      background: 'rgba(16, 185, 129, 0.12)',
+                      border: '1px solid rgba(16, 185, 129, 0.35)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                    }}>
+                      <div style={{ fontSize: 11, fontWeight: 700, color: '#34d399', letterSpacing: '0.04em' }}>
+                        📏 KHOẢNG CÁCH GIỮA 2 ĐIỂM VỪA CLICK
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+                        <span style={{ fontSize: 24, fontWeight: 800, color: '#10b981' }}>
+                          {distRealMeters} mét
+                        </span>
+                        <span style={{ fontSize: 11, color: '#94a3b8' }}>
+                          (Tọa độ 3D: ΔX={Math.abs(pB.x - pA.x).toFixed(1)}, ΔZ={Math.abs(pB.z - pA.z).toFixed(1)})
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 11, color: '#cbd5e1' }}>
+                        Từ ({pA.x}, {pA.z}) ➜ Đến ({pB.x}, {pB.z})
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Danh sách các điểm đã click */}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: 12, fontWeight: 700, color: '#f8fafc' }}>
+                    Điểm đã chấm ({measurePoints.length})
+                  </span>
+                  {measurePoints.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setMeasurePoints([])}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: 6,
+                        background: 'rgba(239, 68, 68, 0.15)',
+                        color: '#ef4444',
+                        border: '1px solid rgba(239, 68, 68, 0.3)',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Xóa danh sách
+                    </button>
+                  )}
+                </div>
+
+                {measurePoints.length === 0 ? (
+                  <div style={{
+                    padding: '24px 16px',
+                    textAlign: 'center',
+                    background: 'rgba(255, 255, 255, 0.02)',
+                    borderRadius: 12,
+                    border: '1px dashed rgba(255, 255, 255, 0.12)',
+                    color: '#64748b',
+                    fontSize: 12,
+                  }}>
+                    Chưa có điểm nào. Hãy click chuột lên sàn 3D để bắt đầu đo!
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 300, overflowY: 'auto' }}>
+                    {[...measurePoints].reverse().map((pt, idx) => {
+                      const pointIndex = measurePoints.length - idx;
+                      return (
+                        <div
+                          key={`${pt.x}-${pt.z}-${idx}`}
+                          style={{
+                            padding: '8px 12px',
+                            borderRadius: 10,
+                            background: idx === 0 ? 'rgba(56, 189, 248, 0.15)' : 'rgba(255, 255, 255, 0.04)',
+                            border: idx === 0 ? '1px solid #38bdf8' : '1px solid rgba(255, 255, 255, 0.08)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span style={{
+                              width: 22,
+                              height: 22,
+                              borderRadius: '50%',
+                              background: idx === 0 ? '#0284c7' : '#334155',
+                              color: '#ffffff',
+                              fontSize: 11,
+                              fontWeight: 700,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}>
+                              {pointIndex}
+                            </span>
+                            <div>
+                              <div style={{ fontSize: 13, fontWeight: 700, color: '#f8fafc' }}>
+                                X: {pt.x} | Z: {pt.z}
+                              </div>
+                              <div style={{ fontSize: 10, color: '#94a3b8' }}>
+                                {idx === 0 ? 'Vừa click mới nhất' : `Điểm thứ ${pointIndex}`}
+                              </div>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText(`{ x: ${pt.x}, z: ${pt.z} }`);
+                              alert(`Đã copy: { x: ${pt.x}, z: ${pt.z} }`);
+                            }}
+                            style={{
+                              padding: '5px 10px',
+                              borderRadius: 6,
+                              background: 'rgba(255, 255, 255, 0.08)',
+                              color: '#cbd5e1',
+                              border: '1px solid rgba(255, 255, 255, 0.15)',
+                              fontSize: 11,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Copy
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             )}
@@ -861,6 +1184,45 @@ export function AdminDashboard() {
                   </div>
                 </div>
 
+                {/* Nút bấm trực tiếp lên bản đồ để lấy tọa độ */}
+                <div style={{ marginBottom: 12 }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!adminMode) toggleAdminMode();
+                      setIsPickingBeaconPoint(true);
+                      if (isMobile) setMobileView('map');
+                    }}
+                    style={{
+                      width: '100%',
+                      padding: '10px 14px',
+                      borderRadius: 10,
+                      background: isPickingBeaconPoint
+                        ? 'rgba(245, 158, 11, 0.25)'
+                        : 'rgba(56, 189, 248, 0.15)',
+                      border: isPickingBeaconPoint
+                        ? '1px solid #f59e0b'
+                        : '1px solid rgba(56, 189, 248, 0.4)',
+                      color: isPickingBeaconPoint ? '#facc15' : '#38bdf8',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 8,
+                      cursor: 'pointer',
+                      transition: 'all 0.2s ease',
+                    }}
+                  >
+                    <span>{isPickingBeaconPoint ? '⏳ Đang chờ click...' : '🎯 Chấm Trực Tiếp Trên Bản Đồ'}</span>
+                  </button>
+                  {isPickingBeaconPoint && (
+                    <div style={{ fontSize: 11, color: '#facc15', marginTop: 4, textAlign: 'center' }}>
+                      👉 Hãy click chuột vào bất kỳ vị trí nào trên bản đồ 3D để lấy tọa độ!
+                    </div>
+                  )}
+                </div>
+
                 <div style={styles.formGroup}>
                   <label style={styles.formLabel}>Gợi Ý Tọa Độ Theo Phòng</label>
                   <select
@@ -890,152 +1252,6 @@ export function AdminDashboard() {
                 </button>
               </form>
             )}
-
-            {activeTab === 'scanner' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div style={{ fontSize: 13, fontWeight: 700, color: '#f8fafc' }}>
-                  Giao Tiếp Phần Cứng iBeacon
-                </div>
-
-                <div style={styles.hardwareCard}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-                    <strong style={{ fontSize: 13 }}>Nạp Cấu Hình Từng Beacon Qua USB</strong>
-                  </div>
-                  <p style={{ fontSize: 11, color: '#94a3b8', margin: '0 0 10px' }}>
-                    Mỗi module phần cứng BLE khi cắm USB cần nạp 1 ID Minor riêng biệt để hệ thống phân biệt được vị trí.
-                  </p>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 10 }}>
-                    <label style={{ fontSize: 11, fontWeight: 700, color: '#cbd5e1' }}>
-                      Chọn Beacon cần nạp cho thiết bị đang cắm:
-                    </label>
-                    <select
-                      value={selectedUsbMinor}
-                      onChange={(e) => setSelectedUsbMinor(Number(e.target.value))}
-                      style={{
-                        padding: '8px 10px',
-                        background: '#1e293b',
-                        border: '1px solid rgba(255, 255, 255, 0.15)',
-                        borderRadius: 8,
-                        color: '#facc15',
-                        fontSize: 12,
-                        fontWeight: 700,
-                        outline: 'none',
-                      }}
-                    >
-                      {beacons.map((b) => (
-                        <option key={b.id} value={b.minor}>
-                          Minor {b.minor} — {b.name} (Tầng {b.floor})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <button
-                    onClick={async () => {
-                      setBleStatusText(`Đang mở cổng COM để nạp Minor=${selectedUsbMinor}...`);
-                      const success = await activateBeaconViaUsbRunInRam(
-                        (log) => setBleStatusText(log),
-                        selectedUsbMinor
-                      );
-                      if (success) simulateNearestBeacon(selectedUsbMinor);
-                    }}
-                    style={styles.btnUsb}
-                  >
-                    Cắm USB & Nạp Minor {selectedUsbMinor} Vào RAM
-                  </button>
-                </div>
-
-                <div style={styles.hardwareCard}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-                    <strong style={{ fontSize: 13 }}>Tự Động Bắt Sóng Thực Tế (Web Bluetooth)</strong>
-                  </div>
-                  <p style={{ fontSize: 11, color: '#94a3b8', margin: '0 0 10px' }}>
-                    Không cần cố định danh sách: Mọi Beacon phát sóng xung quanh sẽ tự động hiển thị ngay khi bắt được tín hiệu!
-                  </p>
-                  <button
-                    onClick={async () => {
-                      if (isBleScanning) {
-                        setBleScanning(false);
-                        setBleStatusText('Đã dừng quét Bluetooth');
-                        return;
-                      }
-                      setBleStatusText('Đang quét sóng iBeacon...');
-                      const success = await startWebBleBeaconScanner((minor, rssi) => {
-                        setDiscoveredBeacons((prev) => {
-                          const next = new Map(prev);
-                          next.set(minor, { minor, rssi, lastSeen: Date.now() });
-                          return next;
-                        });
-
-                        const state = useMapStore.getState();
-                        const existing = state.beacons.find((b) => b.minor === minor);
-                        if (!existing) {
-                          const newB = {
-                            id: `beacon-auto-${minor}`,
-                            name: `Beacon Tự Nhận Diện ${minor}`,
-                            uuid: 'FDA50693-A4E2-4FB1-AFCF-C6EB07647825',
-                            major: 10001,
-                            minor: minor,
-                            txPower: -59,
-                            floor: state.currentFloor,
-                            position: { x: 20 + (minor % 5) * 3, z: 20 + (minor % 3) * 4 },
-                          };
-                          state.setBeacons([...state.beacons, newB]);
-                        }
-
-                        setBleStatusText(`Bắt được Beacon Minor: ${minor} | RSSI: ${rssi} dBm`);
-                        simulateNearestBeacon(minor);
-                      });
-                      if (success) setBleScanning(true);
-                    }}
-                    style={isBleScanning ? styles.btnBleActive : styles.btnBle}
-                  >
-                    {isBleScanning ? 'Dừng Quét Bluetooth' : 'Bắt Đầu Quét Tự Động (Auto-Discover)'}
-                  </button>
-
-                  {discoveredBeacons.size > 0 && (
-                    <div style={{ marginTop: 12 }}>
-                      <div style={{ fontSize: 11, fontWeight: 700, color: '#38bdf8', marginBottom: 6 }}>
-                        📡 Đã phát hiện {discoveredBeacons.size} Beacon ngoài đời:
-                      </div>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 160, overflowY: 'auto' }}>
-                        {Array.from(discoveredBeacons.values()).map((item) => (
-                          <div
-                            key={item.minor}
-                            onClick={() => simulateNearestBeacon(item.minor)}
-                            style={{
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                              padding: '6px 10px',
-                              background: 'rgba(56, 189, 248, 0.1)',
-                              border: '1px solid rgba(56, 189, 248, 0.25)',
-                              borderRadius: 8,
-                              cursor: 'pointer',
-                            }}
-                          >
-                            <span style={{ fontSize: 12, fontWeight: 700, color: '#f8fafc' }}>
-                              🟢 Minor {item.minor}
-                            </span>
-                            <span style={{ fontSize: 11, color: '#38bdf8' }}>
-                              RSSI: {item.rssi} dBm
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {bleStatusText && (
-                  <div style={styles.statusBox}>
-                    <span style={styles.livePulse} />
-                    <span>{bleStatusText}</span>
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         </aside>
 
@@ -1049,121 +1265,269 @@ export function AdminDashboard() {
         </main>
       </div>
 
-      {/* Modal Popup Thêm Tầng Mới */}
+      {/* Modal Xác Nhận Xóa Tầng */}
+      {floorToDelete && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 99999999,
+            background: 'rgba(0, 0, 0, 0.75)',
+            backdropFilter: 'blur(8px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+          }}
+          onClick={() => setFloorToDelete(null)}
+        >
+          <div
+            style={{
+              background: '#0f172a',
+              border: '1px solid rgba(239, 68, 68, 0.4)',
+              borderRadius: 20,
+              padding: 24,
+              width: '100%',
+              maxWidth: 440,
+              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.5), 0 0 40px rgba(239, 68, 68, 0.15)',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
+              <div
+                style={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: 22,
+                  background: 'rgba(239, 68, 68, 0.15)',
+                  border: '1px solid rgba(239, 68, 68, 0.3)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: 20,
+                  color: '#ef4444',
+                }}
+              >
+                ⚠️
+              </div>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800, color: '#f8fafc' }}>
+                  Xác Nhận Xóa Tầng
+                </h3>
+                <p style={{ margin: '2px 0 0 0', fontSize: 12, color: '#94a3b8' }}>
+                  Hành động này không thể hoàn tác
+                </p>
+              </div>
+            </div>
+
+            <div
+              style={{
+                background: 'rgba(239, 68, 68, 0.08)',
+                border: '1px solid rgba(239, 68, 68, 0.2)',
+                borderRadius: 12,
+                padding: '12px 14px',
+                marginBottom: 20,
+                fontSize: 12.5,
+                lineHeight: 1.6,
+                color: '#fca5a5',
+              }}
+            >
+              Bạn có chắc chắn muốn xóa <strong>{floorToDelete.name}</strong>?
+              <div style={{ marginTop: 6, color: '#cbd5e1', fontSize: 11.5 }}>
+                • Tất cả các phòng thuộc tầng này ({rooms.filter((r) => r.floor === floorToDelete.id).length} phòng) sẽ bị xóa.<br />
+                • Tất cả các Beacon thuộc tầng này ({beacons.filter((b) => b.floor === floorToDelete.id).length} beacon) sẽ bị gỡ bỏ.
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: 10 }}>
+              <button
+                type="button"
+                onClick={() => {
+                  removeFloor(floorToDelete.id);
+                  setFloorToDelete(null);
+                }}
+                style={{
+                  flex: 1,
+                  padding: '12px',
+                  borderRadius: 12,
+                  background: '#ef4444',
+                  color: '#ffffff',
+                  border: 'none',
+                  fontSize: 13,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                }}
+              >
+                🗑 Xóa Vĩnh Viễn
+              </button>
+              <button
+                type="button"
+                onClick={() => setFloorToDelete(null)}
+                style={{
+                  padding: '12px 20px',
+                  borderRadius: 12,
+                  background: 'rgba(255, 255, 255, 0.1)',
+                  color: '#cbd5e1',
+                  border: 'none',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Hủy
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Drawer trượt từ phải sang — Thêm Tầng Mới */}
       {showAddFloorModal && (
         <div
           style={{
             position: 'fixed',
             inset: 0,
             zIndex: 9999999,
-            background: 'rgba(0, 0, 0, 0.75)',
-            backdropFilter: 'blur(10px)',
+            background: 'rgba(0, 0, 0, 0.55)',
+            backdropFilter: 'blur(6px)',
             display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 16,
+            justifyContent: 'flex-end',
+            animation: 'fadeIn 0.2s ease-out',
           }}
           onClick={() => setShowAddFloorModal(false)}
         >
           <div
             style={{
               width: '100%',
-              maxWidth: 440,
+              maxWidth: 420,
+              height: '100%',
               background: '#0f172a',
-              borderRadius: 24,
-              border: '1px solid rgba(255, 255, 255, 0.16)',
-              boxShadow: '0 24px 60px rgba(0, 0, 0, 0.8)',
-              padding: '24px 22px',
+              borderLeft: '1px solid rgba(255, 255, 255, 0.14)',
+              boxShadow: '-16px 0 48px rgba(0, 0, 0, 0.7)',
+              padding: '24px 20px',
               display: 'flex',
               flexDirection: 'column',
+              justifyContent: 'space-between',
               gap: 16,
+              overflowY: 'auto',
+              boxSizing: 'border-box',
+              animation: 'slideInRight 0.25s cubic-bezier(0.16, 1, 0.3, 1)',
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ fontSize: 20 }}>🏢</span>
-                <strong style={{ fontSize: 16, color: '#f8fafc' }}>Thêm Tầng & Bản Đồ Mới</strong>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowAddFloorModal(false)}
-                style={{
-                  background: 'rgba(255, 255, 255, 0.1)',
-                  border: 'none',
-                  borderRadius: '50%',
-                  width: 28,
-                  height: 28,
-                  color: '#cbd5e1',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                ✕
-              </button>
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div>
-                <label style={{ fontSize: 11, fontWeight: 700, color: '#94a3b8', display: 'block', marginBottom: 4 }}>
-                  SỐ TẦNG (FLOOR NUMBER)
-                </label>
-                <input
-                  type="number"
-                  value={newFloorNumber}
-                  onChange={(e) => setNewFloorNumber(Number(e.target.value))}
-                  style={styles.formInput}
-                />
-              </div>
-
-              <div>
-                <label style={{ fontSize: 11, fontWeight: 700, color: '#94a3b8', display: 'block', marginBottom: 4 }}>
-                  TÊN TẦNG HIỂN THỊ
-                </label>
-                <input
-                  type="text"
-                  placeholder="Ví dụ: Tầng 2 — Khoa Ngoại & Hồi Sức Cấp Cứu..."
-                  value={newFloorName}
-                  onChange={(e) => setNewFloorName(e.target.value)}
-                  style={styles.formInput}
-                />
-              </div>
-
-              <div>
-                <label style={{ fontSize: 11, fontWeight: 700, color: '#94a3b8', display: 'block', marginBottom: 4 }}>
-                  HÌNH ẢNH SƠ ĐỒ / BẢN ĐỒ MẶT BẰNG 2D (TÙY CHỌN)
-                </label>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) {
-                      const reader = new FileReader();
-                      reader.onload = (event) => {
-                        setNewFloorImage(event.target?.result as string);
-                      };
-                      reader.readAsDataURL(file);
-                    }
-                  }}
-                  style={{
-                    fontSize: 12,
-                    color: '#94a3b8',
-                    padding: '8px 0',
-                    cursor: 'pointer',
-                  }}
-                />
-                {newFloorImage && (
-                  <div style={{ marginTop: 8, borderRadius: 10, overflow: 'hidden', border: '1px solid rgba(255,255,255,0.1)', height: 90 }}>
-                    <img src={newFloorImage} alt="Preview" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+              {/* Header Drawer */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid rgba(255, 255, 255, 0.08)', paddingBottom: 16 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <div style={{
+                    width: 38,
+                    height: 38,
+                    borderRadius: 10,
+                    background: 'rgba(2, 132, 199, 0.15)',
+                    border: '1px solid rgba(2, 132, 199, 0.35)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: 18,
+                  }}>
+                    🏢
                   </div>
-                )}
+                  <div>
+                    <strong style={{ fontSize: 16, color: '#f8fafc', display: 'block' }}>Thêm Tầng Mới</strong>
+                    <span style={{ fontSize: 11, color: '#64748b' }}>Cấu hình bản đồ tầng cho bệnh viện</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAddFloorModal(false)}
+                  style={{
+                    background: 'rgba(255, 255, 255, 0.08)',
+                    border: 'none',
+                    borderRadius: '50%',
+                    width: 32,
+                    height: 32,
+                    color: '#94a3b8',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: 14,
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* Form Fields */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <div>
+                  <label style={{ fontSize: 11.5, fontWeight: 700, color: '#94a3b8', display: 'block', marginBottom: 6 }}>
+                    SỐ TẦNG (FLOOR NUMBER)
+                  </label>
+                  <input
+                    type="number"
+                    value={newFloorNumber}
+                    onChange={(e) => setNewFloorNumber(Number(e.target.value))}
+                    style={styles.formInput}
+                  />
+                  <span style={{ fontSize: 10.5, color: '#64748b', marginTop: 4, display: 'block' }}>
+                    Ví dụ: 0 là Trệt, 1 là Lầu 1, 2 là Lầu 2, 3 là Lầu 3...
+                  </span>
+                </div>
+
+                <div>
+                  <label style={{ fontSize: 11.5, fontWeight: 700, color: '#94a3b8', display: 'block', marginBottom: 6 }}>
+                    TÊN TẦNG HIỂN THỊ
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ví dụ: Tầng 3 — Khu Khám Bệnh & Chuyên Khoa..."
+                    value={newFloorName}
+                    onChange={(e) => setNewFloorName(e.target.value)}
+                    style={styles.formInput}
+                  />
+                </div>
+
+                <div>
+                  <label style={{ fontSize: 11.5, fontWeight: 700, color: '#94a3b8', display: 'block', marginBottom: 6 }}>
+                    HÌNH ẢNH SƠ ĐỒ / MẶT BẰNG 2D (TÙY CHỌN)
+                  </label>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) {
+                        const reader = new FileReader();
+                        reader.onload = (event) => {
+                          setNewFloorImage(event.target?.result as string);
+                        };
+                        reader.readAsDataURL(file);
+                      }
+                    }}
+                    style={{
+                      fontSize: 12,
+                      color: '#94a3b8',
+                      padding: '8px 0',
+                      cursor: 'pointer',
+                      width: '100%',
+                    }}
+                  />
+                  {newFloorImage && (
+                    <div style={{ marginTop: 10, borderRadius: 12, overflow: 'hidden', border: '1px solid rgba(255,255,255,0.15)', height: 130 }}>
+                      <img src={newFloorImage} alt="Preview" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
-            <div style={{ display: 'flex', gap: 10, marginTop: 4 }}>
+            {/* Actions Footer */}
+            <div style={{ display: 'flex', gap: 10, borderTop: '1px solid rgba(255, 255, 255, 0.08)', paddingTop: 16 }}>
               <button
                 type="button"
                 onClick={() => {
@@ -1183,14 +1547,15 @@ export function AdminDashboard() {
                 }}
                 style={{
                   flex: 1,
-                  padding: '12px',
-                  borderRadius: 14,
+                  padding: '13px',
+                  borderRadius: 12,
                   background: '#0284c7',
                   color: '#ffffff',
                   border: 'none',
                   fontSize: 13,
                   fontWeight: 700,
                   cursor: 'pointer',
+                  boxShadow: '0 4px 14px rgba(2, 132, 199, 0.35)',
                 }}
               >
                 ✓ Tạo Tầng Mới
@@ -1199,11 +1564,11 @@ export function AdminDashboard() {
                 type="button"
                 onClick={() => setShowAddFloorModal(false)}
                 style={{
-                  padding: '12px 18px',
-                  borderRadius: 14,
-                  background: 'rgba(255, 255, 255, 0.1)',
+                  padding: '13px 20px',
+                  borderRadius: 12,
+                  background: 'rgba(255, 255, 255, 0.08)',
                   color: '#cbd5e1',
-                  border: 'none',
+                  border: '1px solid rgba(255, 255, 255, 0.1)',
                   fontSize: 13,
                   fontWeight: 600,
                   cursor: 'pointer',
